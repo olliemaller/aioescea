@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/olliemaller/aioescea/main/images/banner-dark.png">
+    <img src="https://raw.githubusercontent.com/olliemaller/aioescea/main/images/banner.png" alt="aioescea" width="100%">
+  </picture>
+</p>
+
 # aioescea
 
 [![PyPI](https://img.shields.io/pypi/v/aioescea?style=for-the-badge&color=FFFFFF&labelColor=000000)](https://pypi.org/project/aioescea/)
