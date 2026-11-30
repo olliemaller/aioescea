@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5
+
+Released 30 November 2026.
+
+- README: new logo and light/dark banner, matching header and a link to the write-up. No code changes.
+
 ## 0.1.4
 
 Released 24 November 2026. Safety fix.
