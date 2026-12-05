@@ -8,7 +8,7 @@ Examples::
     aioescea temp 192.168.1.50 22
     aioescea mode 192.168.1.50 boost
     aioescea timers 192.168.1.50
-    aioescea diagnostics 192.168.1.50 --username 123456 --password 1234
+    ESCEA_PASSWORD=1234 aioescea diagnostics 192.168.1.50 --username 123456
     aioescea g3-status 192.168.1.60
     aioescea g3-set 192.168.1.60 --on --mode flame_effect --temp 22.5
 """
@@ -18,8 +18,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 from dataclasses import asdict
+import getpass
 import json
 import logging
+import os
 import sys
 from typing import Any
 
@@ -54,6 +56,14 @@ async def _run_g3(args: argparse.Namespace) -> None:
         _print(asdict(await fire.async_get_status()))
 
 
+def _password(args: argparse.Namespace) -> str | None:
+    """--password, else ESCEA_PASSWORD, else ask (when a username is given)."""
+    password: str | None = args.password or os.environ.get("ESCEA_PASSWORD")
+    if not password and args.username:
+        password = getpass.getpass("Fire web page password: ")
+    return password
+
+
 async def _run(args: argparse.Namespace) -> None:
     if args.command.startswith("g3-"):
         await _run_g3(args)
@@ -61,7 +71,7 @@ async def _run(args: argparse.Namespace) -> None:
     if args.command in ("timers", "diagnostics"):
         async with aiohttp.ClientSession() as session:
             web = EsceaWebClient(
-                session, args.host, username=args.username, password=args.password
+                session, args.host, username=args.username, password=_password(args)
             )
             if args.command == "timers":
                 _print(asdict(await web.async_get_home_page()))
@@ -125,7 +135,10 @@ def main() -> None:
         web = sub.add_parser(name, help=text)
         web.add_argument("host")
         web.add_argument("--username")
-        web.add_argument("--password")
+        web.add_argument(
+            "--password",
+            help="visible to other users in ps; prefer ESCEA_PASSWORD or the prompt",
+        )
 
     sub.add_parser("g3-status", help="read a Generation 3 (Wi-Fi) fire").add_argument(
         "host"

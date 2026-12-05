@@ -126,7 +126,7 @@ aioescea temp 192.168.1.50 22
 aioescea mode 192.168.1.50 boost
 aioescea off 192.168.1.50
 aioescea timers 192.168.1.50
-aioescea diagnostics 192.168.1.50 --username 123456 --password 1234
+ESCEA_PASSWORD=1234 aioescea diagnostics 192.168.1.50 --username 123456
 aioescea g3-status 192.168.1.60
 aioescea g3-set 192.168.1.60 --on --mode flame_effect --temp 22.5
 ```
@@ -138,7 +138,7 @@ aioescea g3-set 192.168.1.60 --on --mode flame_effect --temp 22.5
 | `temp HOST DEGREES` | Set the target temperature (whole degrees). |
 | `mode HOST {normal,boost,flame_effect} [--allow-ignite]` | Set the mode. Boost or flame effect on a fire that's off is refused unless you add `--allow-ignite`, because it would light the fire. |
 | `timers HOST` | Read the clock, temperatures and timers from the web page. |
-| `diagnostics HOST --username U --password P` | Read the diagnostics web page. |
+| `diagnostics HOST --username U [--password P]` | Read the diagnostics web page. The password comes from `--password`, else the `ESCEA_PASSWORD` environment variable, else a prompt. Avoid `--password` on shared machines: other users can see it in `ps`. |
 | `g3-status HOST` | Read a Generation 3 (Wi-Fi) fire. |
 | `g3-set HOST [--on \| --off] [--mode MODE] [--temp DEGREES]` | Change a Generation 3 fire. `--temp` takes decimals, such as 22.5. |
 
