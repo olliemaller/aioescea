@@ -62,6 +62,7 @@ def test_set_temperature_range(temperature: int) -> None:
 
 def test_identity_from_capture() -> None:
     """An I_AM_A_FIRE reply with data size 4, as real firmware sends."""
+    # Made-up serial and PIN in the layout of a real capture.
     identity = decode_identity(bytes.fromhex("4790040001e24004d2000000008d46"))
     assert identity.serial == 123456
     assert identity.pin == 1234
