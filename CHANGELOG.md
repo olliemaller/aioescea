@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6
+
+Released 7 December 2026. Security update.
+
+- Needs aiohttp 3.12.14 or later: earlier releases have published CVEs.
+- Command line: the web password can come from the `ESCEA_PASSWORD` environment variable, or a prompt, instead of `--password` (which other users can see in `ps` and which stays in your shell history).
+- Tests: the identity capture uses a made-up serial and PIN.
+- Release workflow: the PyPI publish action is pinned to a commit, and the workflow token is read-only by default.
+
 ## 0.1.5
 
 Released 30 November 2026.
