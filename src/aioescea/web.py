@@ -63,6 +63,9 @@ _VALUE_RE = re.compile(r"\bvalue=[\"']([^\"']*)[\"']", re.I)
 _ROW_RE = re.compile(r"<td>\s*([^<]+?)\s*:\s*</td>\s*<td[^>]*>(.*?)</td>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+#: An IP address or hostname, with an optional port: nothing that could end
+#: the hand-written Host header early or add another one.
+_HOST_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +356,8 @@ class EsceaWebClient:
 
         Callers must hold ``self._lock``.
         """
+        if not _HOST_RE.fullmatch(self._host):
+            raise EsceaConnectionError(f"not a valid address: {self._host!r}")
         host, port = self._address()
         body = urlencode(list(data.items())).encode()
         head = [
