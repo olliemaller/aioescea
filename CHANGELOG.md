@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0
+
+Released 13 December 2026. Safety fix: Off always wins.
+
+- Pressing On and then Off quickly could leave the fire on, and choosing
+  boost or flame effect while Off was being sent could relight it. Every
+  Off now bumps `EsceaFireplace.off_generation`. POWER_ON, and fan boost or
+  flame effect on, are checked right before each send (retries included)
+  and dropped if an Off was asked for since the call started:
+  `async_turn_on` and `async_set_mode` then raise `EsceaStateError`.
+- POWER_OFF no longer waits behind other commands and their retries. It's
+  sent as soon as the request in flight has its reply or times out.
+  `EsceaTransport.request` takes new `urgent` and `guard` arguments for this.
+- The web client refuses a host that isn't an address or hostname (with an
+  optional port) instead of writing it into the raw POST's Host header.
+- Workflows: every action is pinned to a commit, checkouts don't keep the
+  token, releases only run for commits on main, and Dependabot watches the
+  actions and Python dependencies.
+
 ## 0.1.6
 
 Released 7 December 2026. Security update.
