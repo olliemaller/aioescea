@@ -1,7 +1,8 @@
 """A simulated Escea fireplace on localhost, for tests.
 
 It listens on a UDP port, keeps the state a real fire would, and answers
-the way the spec describes. ``drop`` makes it ignore the next N requests.
+the way the spec describes. ``drop`` makes it ignore the next N requests;
+``drop_commands`` ignores the next request of each listed command once.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ class FakeFire(asyncio.DatagramProtocol):
     state: FireState = field(default_factory=FireState)
     received: list[Command] = field(default_factory=list)
     drop: int = 0
+    drop_commands: list[Command] = field(default_factory=list)
     transport: asyncio.DatagramTransport | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
@@ -40,6 +42,9 @@ class FakeFire(asyncio.DatagramProtocol):
         self.received.append(command)
         if self.drop:
             self.drop -= 1
+            return
+        if command in self.drop_commands:
+            self.drop_commands.remove(command)
             return
         reply = self._handle(command, data)
         assert self.transport is not None

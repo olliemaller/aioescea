@@ -10,6 +10,10 @@ Rules this transport follows, learned from the hardware:
 * One request per fireplace at a time. The controller is single threaded.
 * Replies can take up to about 3 seconds (the spec says "in most cases under
   3 seconds") and UDP drops packets, so requests are retried.
+* POWER_OFF goes first. It's sent as soon as the request in flight has its
+  reply or times out, ahead of anything queued and of that request's own
+  retries. Turning a gas fire off must not wait behind tens of seconds of
+  retries.
 * Nothing is ever sent on a timer. A command is only sent because a caller
   asked for it, so a missed reply can never cause an old command to be
   re-sent later.
@@ -18,7 +22,7 @@ Rules this transport follows, learned from the hardware:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import contextlib
 import errno
 import logging
@@ -65,6 +69,7 @@ class EsceaTransport:
         self._waiters: dict[tuple[str, int], asyncio.Future[bytes]] = {}
         self._collectors: list[asyncio.Queue[tuple[str, bytes]]] = []
         self._host_locks: dict[str, asyncio.Lock] = {}
+        self._urgent: dict[str, int] = {}
         self._start_lock = asyncio.Lock()
         self._closed = asyncio.Event()
 
@@ -151,6 +156,23 @@ class EsceaTransport:
         except OSError as err:
             raise EsceaConnectionError(f"cannot send to {host}: {err}") from err
 
+    async def _acquire(self, host: str, *, urgent: bool) -> asyncio.Lock:
+        """Take the host's lock. Urgent requests go ahead of everyone else."""
+        lock = self._host_locks.setdefault(host, asyncio.Lock())
+        if urgent:
+            self._urgent[host] = self._urgent.get(host, 0) + 1
+            try:
+                await lock.acquire()
+            finally:
+                self._urgent[host] -= 1
+            return lock
+        while True:
+            await lock.acquire()
+            if not self._urgent.get(host):
+                return lock
+            # An urgent request is waiting: let it go first, then queue again.
+            lock.release()
+
     async def request(
         self,
         host: str,
@@ -159,21 +181,35 @@ class EsceaTransport:
         *,
         timeout: float | None = None,
         retries: int = DEFAULT_RETRIES,
+        urgent: bool = False,
+        guard: Callable[[], None] | None = None,
     ) -> bytes:
         """Send ``command`` to ``host`` and return the matching reply frame.
 
         ``frame`` overrides the encoded command (for commands that carry
         data). The request is sent up to ``retries + 1`` times.
+
+        An ``urgent`` request is sent next: ahead of queued requests and of
+        the retries of the one in flight, which carries on afterwards.
+        ``guard``, if given, is called right before every send, retries
+        included, and can raise to stop the request.
         """
         await self.open()
         timeout = DEFAULT_TIMEOUT if timeout is None else timeout
         frame = frame if frame is not None else encode(command)
         expected = EXPECTED_RESPONSE[command]
         key = (host, int(expected))
-        lock = self._host_locks.setdefault(host, asyncio.Lock())
         loop = asyncio.get_running_loop()
-        async with lock:
+        lock: asyncio.Lock | None = await self._acquire(host, urgent=urgent)
+        try:
             for attempt in range(retries + 1):
+                if attempt and not urgent and self._urgent.get(host):
+                    assert lock is not None
+                    lock.release()
+                    lock = None
+                    lock = await self._acquire(host, urgent=False)
+                if guard is not None:
+                    guard()
                 future: asyncio.Future[bytes] = loop.create_future()
                 self._waiters[key] = future
                 try:
@@ -191,6 +227,9 @@ class EsceaTransport:
                 finally:
                     if self._waiters.get(key) is future:
                         del self._waiters[key]
+        finally:
+            if lock is not None:
+                lock.release()
         raise EsceaConnectionError(
             f"{host} did not answer {command.name} after {retries + 1} attempts"
         )

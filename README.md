@@ -155,6 +155,9 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
   how the fire works. `async_set_mode` refuses unless you pass
   `allow_ignite=True`.
 - **Turning off is never refused**, even during the 66 s lighting window.
+- **Off always wins.** It's sent ahead of anything queued for the fire, and
+  any `async_turn_on` or `async_set_mode` already under way stops before it
+  sends anything that could light the fire, raising `EsceaStateError`.
 - **One request per fire at a time, retried**, because the controller is
   single threaded and UDP drops packets.
 - **Port 3300 is not shared.** Fires always reply to port 3300, so only one

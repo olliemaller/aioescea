@@ -352,3 +352,14 @@ def test_reply_helpers() -> None:
     assert _status(b"garbage") is None
     assert _dechunk(b"zz\r\nhello") == b"zz\r\nhello"
     assert _body(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi") == "hi"
+
+
+@pytest.mark.parametrize(
+    "bad", ["127.0.0.1\r\nX-Injected: 1", "127.0.0.1/x", "127.0.0.1 ", "a b"]
+)
+async def test_post_refuses_odd_host(bad: str) -> None:
+    """Nothing but an address goes into the hand-written Host header."""
+    async with aiohttp.ClientSession() as session:
+        client = EsceaWebClient(session, bad, username="u", password="p")
+        with pytest.raises(EsceaConnectionError, match="not a valid address"):
+            await client.async_validate_login()
