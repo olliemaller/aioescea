@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from aioescea import (
@@ -215,3 +217,82 @@ async def test_half_degrees_round_up(
     """22.5 °C becomes 23, not 22 (Python's round() would give 22)."""
     await fireplace.async_set_temperature(22.5)
     assert fake_fire.state.target == 23
+
+
+# Off must win every race: nothing sent after an Off may light the fire.
+
+
+async def test_off_during_turn_on_wins(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """On then Off straight away: turn_on's status read is in flight when
+    Off is pressed. POWER_ON must not follow the POWER_OFF."""
+    results = await asyncio.gather(
+        fireplace.async_turn_on(), fireplace.async_turn_off(), return_exceptions=True
+    )
+    assert isinstance(results[0], EsceaStateError)
+    assert results[1] is None
+    assert fake_fire.state.is_on is False
+    assert Command.POWER_ON not in fake_fire.received
+
+
+@pytest.mark.parametrize("mode", [FireMode.BOOST, FireMode.FLAME_EFFECT])
+async def test_off_during_set_mode_wins(
+    fireplace: EsceaFireplace, fake_fire: FakeFire, mode: FireMode
+) -> None:
+    """Boost or flame effect chosen as Off is sent: neither may relight."""
+    fake_fire.state.is_on = True
+    results = await asyncio.gather(
+        fireplace.async_set_mode(mode),
+        fireplace.async_turn_off(),
+        return_exceptions=True,
+    )
+    assert isinstance(results[0], EsceaStateError)
+    assert results[1] is None
+    assert fake_fire.state.is_on is False
+    assert Command.FAN_BOOST_ON not in fake_fire.received
+    assert Command.FLAME_EFFECT_ON not in fake_fire.received
+
+
+async def test_off_stops_power_on_retry(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """A POWER_ON that's being retried is not resent after an Off."""
+    fake_fire.drop_commands = [Command.POWER_ON]
+    turn_on = asyncio.create_task(fireplace.async_turn_on())
+    while Command.POWER_ON not in fake_fire.received:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    await fireplace.async_turn_off()
+    with pytest.raises(EsceaStateError):
+        await turn_on
+    assert fake_fire.received == [
+        Command.STATUS_PLEASE,
+        Command.POWER_ON,
+        Command.POWER_OFF,
+    ]
+    assert fake_fire.state.is_on is False
+
+
+async def test_off_jumps_the_queue(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """Off goes next, ahead of queued commands and other commands' retries."""
+    fake_fire.state.is_on = True
+    fake_fire.drop = 1
+    reads = [asyncio.create_task(fireplace.async_get_status()) for _ in range(2)]
+    while not fake_fire.received:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    await fireplace.async_turn_off()
+    assert fake_fire.received == [Command.STATUS_PLEASE, Command.POWER_OFF]
+    await asyncio.gather(*reads)
+    assert fake_fire.state.is_on is False
+
+
+async def test_fresh_turn_on_after_off_works(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """An Off only cancels commands that started before it."""
+    await fireplace.async_get_status()
+    await fireplace.async_turn_off()
+    await fireplace.async_turn_on()
+    assert fake_fire.state.is_on is True
