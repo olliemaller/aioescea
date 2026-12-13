@@ -155,9 +155,25 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
   how the fire works. `async_set_mode` refuses unless you pass
   `allow_ignite=True`.
 - **Turning off is never refused**, even during the 66 s lighting window.
-- **Off always wins.** It's sent ahead of anything queued for the fire, and
-  any `async_turn_on` or `async_set_mode` already under way stops before it
-  sends anything that could light the fire, raising `EsceaStateError`.
+- **Off always wins.** It jumps the queue: it's sent as soon as the request
+  in flight has its reply or times out, not behind other commands and their
+  retries. Every Off also bumps `fire.off_generation`. A command that could
+  light the fire (on, or boost or flame effect) is checked right before each
+  send, retries included, and if an Off was asked for since the call started
+  it isn't sent: `async_turn_on` or `async_set_mode` raises `EsceaStateError`.
+  Compare `off_generation` yourself before and after a long job of your own:
+
+  ```python
+  from aioescea import EsceaStateError
+
+  before = fire.off_generation
+  try:
+      await fire.async_turn_on()
+  except EsceaStateError:
+      pass  # someone pressed Off meanwhile; the fire stays off
+  if fire.off_generation != before:
+      ...  # an Off arrived during the job: don't light it again
+  ```
 - **One request per fire at a time, retried**, because the controller is
   single threaded and UDP drops packets.
 - **Port 3300 is not shared.** Fires always reply to port 3300, so only one
@@ -166,6 +182,9 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
 - **The web page is fragile.** It answers one connection at a time and can
   stop answering until the fire is power cycled. The client sends one request
   at a time with `Connection: close`; poll it every few minutes at most.
+- **The web host must be an address or hostname** (with an optional port,
+  such as `192.168.1.50:8080`). Anything else raises `EsceaConnectionError`
+  instead of being written into the timer save's Host header.
 
 ## Protocol
 
