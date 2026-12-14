@@ -176,9 +176,16 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
   ```
 - **One request per fire at a time, retried**, because the controller is
   single threaded and UDP drops packets.
-- **Port 3300 is not shared.** Fires always reply to port 3300, so only one
-  program per computer can talk to them. If another program has the port,
-  `EsceaPortInUseError` says so instead of silently missing replies.
+- **Port 3300 can be shared, but replies can't.** On Linux and macOS the
+  port is opened with `SO_REUSEADDR` and `SO_REUSEPORT`, so other programs
+  that set them too (a second Home Assistant, another Escea tool) can start
+  on the same computer. Fires always reply to port 3300, whatever port the
+  request came from, and the operating system hands each fire's replies to
+  just one of those programs; the others time out talking to that fire.
+  For two programs that both control the same fire, bind each to its own IP
+  address (`EsceaTransport(bind_address="192.0.2.10")`) or run them on
+  different computers. On Windows, or if the other program won't share,
+  `EsceaPortInUseError` says the port is taken.
 - **The web page is fragile.** It answers one connection at a time and can
   stop answering until the fire is power cycled. The client sends one request
   at a time with `Connection: close`; poll it every few minutes at most.

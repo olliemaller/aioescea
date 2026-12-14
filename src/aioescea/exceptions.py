@@ -16,10 +16,11 @@ class EsceaConnectionError(EsceaError):
 
 
 class EsceaPortInUseError(EsceaConnectionError):
-    """UDP port 3300 is already taken by another program on this host.
+    """UDP port 3300 is held by a program on this host that won't share it.
 
-    Fireplaces always reply to port 3300, so only one program per host can
-    talk to them reliably.
+    Programs that allow sharing (SO_REUSEADDR/SO_REUSEPORT) can bind it
+    together on Linux and macOS, but fireplaces always reply to port 3300,
+    so each fire's replies still reach only one of them.
     """
 
 

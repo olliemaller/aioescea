@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+Released 14 December 2026.
+
+- UDP port 3300 can be shared with other programs on the same host. On
+  Linux and macOS the transport sets `SO_REUSEADDR` and `SO_REUSEPORT` before
+  binding, so a second Home Assistant or another Escea tool can start
+  alongside it. Fires always reply to port 3300, so each fire's replies still
+  reach only one of the sharing programs; the README explains the limit and
+  how to give each program its own IP address instead. Windows keeps the
+  exclusive bind, and `EsceaPortInUseError` is still raised when the port is
+  held by a program that won't share.
+
 ## 0.2.0
 
 Released 13 December 2026. Safety fix: Off always wins.
