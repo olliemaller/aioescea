@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import pytest
 
@@ -175,11 +176,32 @@ async def test_discover(transport: EsceaTransport, fake_fire: FakeFire) -> None:
     assert await async_find(transport, 1, [FIRE_HOST], timeout=0.3) is None
 
 
-async def test_port_in_use(port: int, transport: EsceaTransport) -> None:
-    """A second transport on the same port fails loudly."""
-    second = EsceaTransport(port=port, bind_address="127.0.0.1")
-    with pytest.raises(EsceaPortInUseError):
-        await second.open()
+@pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="no SO_REUSEPORT")
+async def test_two_transports_share_the_port(
+    port: int, transport: EsceaTransport
+) -> None:
+    """A second transport on the same host and port starts too."""
+    async with EsceaTransport(port=port, bind_address="127.0.0.1") as second:
+        assert transport.is_open
+        assert second.is_open
+
+
+async def test_port_held_by_program_that_wont_share(port: int) -> None:
+    """A port bound without the sharing options still fails loudly."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+        other.bind(("127.0.0.1", port))
+        with pytest.raises(EsceaPortInUseError):
+            await EsceaTransport(port=port, bind_address="127.0.0.1").open()
+
+
+async def test_port_not_shared_without_reuseport(
+    port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without SO_REUSEPORT (Windows) the bind stays exclusive."""
+    monkeypatch.delattr(socket, "SO_REUSEPORT", raising=False)
+    async with EsceaTransport(port=port, bind_address="127.0.0.1"):
+        with pytest.raises(EsceaPortInUseError):
+            await EsceaTransport(port=port, bind_address="127.0.0.1").open()
 
 
 async def test_closed_transport_reopens(

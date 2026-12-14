@@ -3,7 +3,16 @@
 Fireplaces listen on UDP 3300 and always reply to port 3300, whatever port the
 request came from. So one socket bound to 3300 receives every reply, and this
 module routes each reply to whoever is waiting for it, keyed by the sender's
-IP address and the response id.
+IP address and the response id. Sending from another port doesn't help: the
+reply still goes to 3300.
+
+On Linux and macOS the port is bound with SO_REUSEADDR and SO_REUSEPORT, so
+other programs that set them too can run on the same host. The kernel still
+hands each fire's unicast replies to only one of the sharing sockets (Linux
+picks one per fire by hash; macOS gives them all to one socket), so a fire
+answers only one of those programs and the others time out talking to it.
+Broadcasts reach every socket. For two programs that both need the same
+fire, bind each to its own IP address (``bind_address``) or use two hosts.
 
 Rules this transport follows, learned from the hardware:
 
@@ -37,6 +46,22 @@ UDP_PORT = 3300
 DEFAULT_TIMEOUT = 3.5
 DEFAULT_RETRIES = 2
 BROADCAST_ADDRESS = "255.255.255.255"
+
+
+def _allow_sharing(sock: socket.socket) -> None:
+    """Let other programs that also allow it bind the same port.
+
+    Only where SO_REUSEPORT exists (Linux, macOS, BSD). Windows has no
+    SO_REUSEPORT and its SO_REUSEADDR lets a socket take over a port another
+    program holds, so there the bind stays exclusive. A shared port still
+    gets each fire's replies on one socket only: see the module docstring.
+    """
+    if not hasattr(socket, "SO_REUSEPORT"):
+        return
+    for option in (socket.SO_REUSEADDR, socket.SO_REUSEPORT):
+        # Some kernels and sandboxes refuse one; bind then decides.
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.SOL_SOCKET, option, 1)
 
 
 class _Protocol(asyncio.DatagramProtocol):
@@ -86,12 +111,8 @@ class EsceaTransport:
             loop = asyncio.get_running_loop()
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             try:
-                # No SO_REUSEADDR or SO_REUSEPORT on purpose. With either, a
-                # second program can share the port and the kernel then hands
-                # every reply from a given fire to just one of the sockets, so
-                # the other program silently stops hearing the fire. Failing
-                # loudly is better.
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                _allow_sharing(sock)
                 sock.setblocking(False)
                 sock.bind((self._bind_address, self._port))
             except OSError as err:
