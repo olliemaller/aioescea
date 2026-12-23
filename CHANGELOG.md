@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+Safety fixes.
+
+- POWER_ON, fan boost on and flame effect on are no longer resent when their
+  reply is lost: if the fire had been turned off with the remote meanwhile,
+  the second copy lit it again. The status is read instead. A fire that's
+  running as asked counts as success; one that reads off is left off and
+  `EsceaStateError` is raised; boost or flame effect is sent again only to a
+  fire that's still on without it. `EsceaTransport.request` sends these
+  commands once, whatever `retries` says. Off is retried as before.
+- Turning off a fire that was last read as off more than 5 seconds ago now
+  starts the 66 s busy window, because someone may have lit it since.
+- Generation 3: `async_set(on=False)` goes ahead of queued requests and is
+  sent up to three times if the fire doesn't answer. Turning on, fan boost
+  and flame effect raise `EsceaStateError` if an Off was asked for while they
+  waited. `EsceaNcapiClient.off_generation` counts the Offs.
+- `NcapiStatus.is_off` (and `Status.is_off`): True only when the fire says
+  it's off, cooling down or shutting down. In the `error` and `unknown`
+  states both `is_on` and `is_off` are False, since the fire may be burning.
+- `async_set_timer` and `async_set_timers` take a `guard`, called once
+  connected and right before the form is sent, so an Off during a slow
+  connection stops a form that carries power on.
+
 ## 0.3.0
 
 Released 14 December 2026.
