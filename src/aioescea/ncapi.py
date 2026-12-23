@@ -152,7 +152,7 @@ def parse_status(data: dict[str, Any]) -> NcapiStatus:
             fire_type=str(data.get("fire_type", "gas")).lower(),
             protocol_version=str(data.get("protocol_version", "")),
         )
-    except (KeyError, TypeError, ValueError) as err:
+    except (KeyError, OverflowError, TypeError, ValueError) as err:
         raise EsceaProtocolError(f"unexpected NCAPI state: {data!r}") from err
 
 

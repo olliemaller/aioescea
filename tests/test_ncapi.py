@@ -294,5 +294,13 @@ async def test_cancelled_off_doesnt_freeze_the_queue(client: EsceaNcapiClient) -
     assert off.cancelled()
 
 
+async def test_impossible_number_is_a_malformed_reply(
+    client: EsceaNcapiClient, fake: FakeG3
+) -> None:
+    fake.state["room_temp_deci_c"] = float("inf")
+    with pytest.raises(EsceaProtocolError):
+        await client.async_get_status()
+
+
 def test_null_serial_number_is_no_serial_number() -> None:
     assert parse_status(FakeG3().state | {"serial_number": None}).serial == ""
