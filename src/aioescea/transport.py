@@ -19,6 +19,9 @@ Rules this transport follows, learned from the hardware:
 * One request per fireplace at a time. The controller is single threaded.
 * Replies can take up to about 3 seconds (the spec says "in most cases under
   3 seconds") and UDP drops packets, so requests are retried.
+* Commands that can light the fire are sent once and never retried here: if
+  only the reply was lost, someone may have turned the fire off since, and a
+  second copy would light it again.
 * POWER_OFF goes first. It's sent as soon as the request in flight has its
   reply or times out, ahead of anything queued and of that request's own
   retries. Turning a gas fire off must not wait behind tens of seconds of
@@ -38,7 +41,13 @@ import logging
 import socket
 
 from .exceptions import EsceaConnectionError, EsceaPortInUseError, EsceaProtocolError
-from .protocol import EXPECTED_RESPONSE, Command, encode, message_id
+from .protocol import (
+    EXPECTED_RESPONSE,
+    LIGHTING_COMMANDS,
+    Command,
+    encode,
+    message_id,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -193,6 +202,8 @@ class EsceaTransport:
                 return lock
             # An urgent request is waiting: let it go first, then queue again.
             lock.release()
+            # If it was cancelled, it needs a turn to stop counting as waiting.
+            await asyncio.sleep(0)
 
     async def request(
         self,
@@ -208,7 +219,8 @@ class EsceaTransport:
         """Send ``command`` to ``host`` and return the matching reply frame.
 
         ``frame`` overrides the encoded command (for commands that carry
-        data). The request is sent up to ``retries + 1`` times.
+        data). The request is sent up to ``retries + 1`` times, or once if
+        it can light the fire.
 
         An ``urgent`` request is sent next: ahead of queued requests and of
         the retries of the one in flight, which carries on afterwards.
@@ -217,6 +229,8 @@ class EsceaTransport:
         """
         await self.open()
         timeout = DEFAULT_TIMEOUT if timeout is None else timeout
+        if command in LIGHTING_COMMANDS:
+            retries = 0
         frame = frame if frame is not None else encode(command)
         expected = EXPECTED_RESPONSE[command]
         key = (host, int(expected))

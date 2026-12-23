@@ -87,12 +87,15 @@ async with aiohttp.ClientSession() as session:
     await fire.async_set(on=True, flame_effect=True, target_temperature=22.5)
 ```
 
+`status.is_on` and `status.is_off` are both `False` in the `error` and
+`unknown` states: the fire may still be burning, so don't take "not on" as off.
+
 ### The web page (Generation 2: timers, clock, diagnostics)
 
 ```python
 import aiohttp
 from datetime import time
-from aioescea import EsceaWebClient, Timer
+from aioescea import EsceaStateError, EsceaWebClient, Timer
 
 async with aiohttp.ClientSession() as session:
     web = EsceaWebClient(session, "192.168.1.50", username="123456", password="1234")
@@ -104,12 +107,19 @@ async with aiohttp.ClientSession() as session:
     async def read_power() -> bool:  # whether the fire is on right now
         return (await fire.async_get_status()).is_on
 
+    before = fire.off_generation
+
+    def guard() -> None:  # an Off while the save connects stops it too
+        if fire.off_generation != before:
+            raise EsceaStateError("the fire was turned off")
+
     # Reads the other timer from the fire, and checks the power again right
     # before sending, because the save form also switches the fire on or off.
     await web.async_set_timer(
         Timer(number=1, on_time=time(6, 30), off_time=time(8, 0), enabled=True),
         fire_is_on=await read_power(),
         read_power=read_power,
+        guard=guard,
     )
 ```
 
@@ -154,7 +164,11 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
 - **Changing the mode while the fire is off would light it**, because that's
   how the fire works. `async_set_mode` refuses unless you pass
   `allow_ignite=True`.
-- **Turning off is never refused**, even during the 66 s lighting window.
+- **Turning off is never refused**, even during the 66 s lighting window. But a
+  fire that's lighting answers Off and may ignore it, and can read off for a
+  moment. To be sure, read the status again `POWER_CHANGE_BUSY_SECONDS` after
+  the Off, whatever `busy_remaining` or an earlier reading says, and send Off
+  again if it's on.
 - **Off always wins.** It jumps the queue: it's sent as soon as the request
   in flight has its reply or times out, not behind other commands and their
   retries. Every Off also bumps `fire.off_generation`. A command that could
@@ -174,8 +188,16 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
   if fire.off_generation != before:
       ...  # an Off arrived during the job: don't light it again
   ```
-- **One request per fire at a time, retried**, because the controller is
-  single threaded and UDP drops packets.
+- **A command that can light the fire is never resent blindly.** If its reply
+  is lost, the status is read first. If the fire is running as asked, that's
+  success. If it reads off, someone may have turned it off since, so nothing
+  more is sent and `EsceaStateError` says so. Only a fire that's still on, but
+  without the boost or flame effect asked for, is sent the command again.
+- **Generation 3 fires get the same treatment**: `async_set(on=False)` goes
+  ahead of queued requests and is retried, anything that could light the fire
+  is sent once, and it's dropped if an Off was asked for while it waited.
+- **One request per fire at a time, retried** (except as above), because the
+  controller is single threaded and UDP drops packets.
 - **Port 3300 can be shared, but replies can't.** On Linux and macOS the
   port is opened with `SO_REUSEADDR` and `SO_REUSEPORT`, so other programs
   that set them too (a second Home Assistant, another Escea tool) can start

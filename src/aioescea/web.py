@@ -23,7 +23,7 @@ Clapham (derekclapham/ha-escea, MIT). Rules this client follows, from that work:
 * The timer form also carries the fire's power switch. It must be sent with
   the fire's current power state or saving a timer turns the fire on or off.
   So the state is checked again right before each POST, not only when the
-  save starts.
+  save starts, and ``guard`` runs once connected, just before the form goes.
 """
 
 from __future__ import annotations
@@ -322,10 +322,13 @@ class EsceaWebClient:
         data: dict[str, str] | None = None,
         token: str | None = None,
         timeout: float = READ_TIMEOUT,
+        guard: Callable[[], None] | None = None,
     ) -> str:
         """Send one request. Callers must hold ``self._lock``."""
         if method == "POST":
-            return await self._post(path, data or {}, token=token, timeout=timeout)
+            return await self._post(
+                path, data or {}, token=token, timeout=timeout, guard=guard
+            )
         cookies = {"token": token} if token else None
         try:
             async with self._session.request(
@@ -350,10 +353,17 @@ class EsceaWebClient:
         return self._host.strip("[]"), 80
 
     async def _post(
-        self, path: str, data: dict[str, str], *, token: str | None, timeout: float
+        self,
+        path: str,
+        data: dict[str, str],
+        *,
+        token: str | None,
+        timeout: float,
+        guard: Callable[[], None] | None = None,
     ) -> str:
         """POST a form in a single write and read the reply until it's complete.
 
+        ``guard`` runs right before the write and can raise to stop it.
         Callers must hold ``self._lock``.
         """
         if not _HOST_RE.fullmatch(self._host):
@@ -375,6 +385,8 @@ class EsceaWebClient:
             async with asyncio.timeout(timeout):
                 reader, writer = await asyncio.open_connection(host, port)
                 try:
+                    if guard is not None:
+                        guard()
                     writer.write(request)
                     await writer.drain()
                     while chunk := await reader.read(4096):
@@ -448,6 +460,7 @@ class EsceaWebClient:
         *,
         fire_is_on: bool,
         read_power: Callable[[], Awaitable[bool]] | None = None,
+        guard: Callable[[], None] | None = None,
     ) -> HomePage:
         """Write both timers in one request and return the page read back.
 
@@ -460,10 +473,14 @@ class EsceaWebClient:
         a minute). If it no longer matches ``fire_is_on``, someone turned
         the fire on or off while the save waited, so nothing is sent and
         EsceaStateError is raised. Pass it whenever you can.
+
+        ``guard``, if given, is called last thing before the form is sent,
+        once connected, and can raise to stop the save: say if the fire was
+        turned off since ``read_power`` answered.
         """
         form = _timer_form(timers, fire_is_on)
         async with self._lock:
-            return await self._save_timers(timers, form, fire_is_on, read_power)
+            return await self._save_timers(timers, form, fire_is_on, read_power, guard)
 
     async def async_set_timer(
         self,
@@ -472,13 +489,14 @@ class EsceaWebClient:
         fire_is_on: bool,
         current: dict[int, Timer] | None = None,
         read_power: Callable[[], Awaitable[bool]] | None = None,
+        guard: Callable[[], None] | None = None,
     ) -> HomePage:
         """Change one timer, keeping the other as it is.
 
         Without ``current``, both timers are read from the fire inside the
         same lock as the save, so a change made meanwhile (say in the Escea
-        app) isn't overwritten. ``fire_is_on`` and ``read_power`` work as in
-        ``async_set_timers``.
+        app) isn't overwritten. ``fire_is_on``, ``read_power`` and
+        ``guard`` work as in ``async_set_timers``.
         """
         async with self._lock:
             if current is None:
@@ -495,7 +513,7 @@ class EsceaWebClient:
                 )
             merged[timer.number] = timer
             form = _timer_form(merged, fire_is_on)
-            return await self._save_timers(merged, form, fire_is_on, read_power)
+            return await self._save_timers(merged, form, fire_is_on, read_power, guard)
 
     async def _save_timers(
         self,
@@ -503,6 +521,7 @@ class EsceaWebClient:
         form: dict[str, str],
         fire_is_on: bool,
         read_power: Callable[[], Awaitable[bool]] | None,
+        guard: Callable[[], None] | None,
     ) -> HomePage:
         """POST the timer form, then read it back. Callers must hold the lock."""
         if not self.has_credentials:
@@ -526,6 +545,7 @@ class EsceaWebClient:
                     data=form,
                     token=self._token,
                     timeout=WRITE_TIMEOUT,
+                    guard=guard,
                 )
             except EsceaConnectionError:
                 # The fire can be slow to answer a save (it writes to flash).

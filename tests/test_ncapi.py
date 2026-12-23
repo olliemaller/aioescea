@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,6 +17,7 @@ from aioescea import (
     EsceaNcapiClient,
     EsceaNcapiError,
     EsceaProtocolError,
+    EsceaStateError,
     FireState,
     async_probe,
 )
@@ -43,6 +45,11 @@ class FakeG3:
     )
     posts: list[dict[str, str]] = field(default_factory=list)
     status: int = 200
+    #: The next POSTs answer 500 without doing anything.
+    fail_posts: int = 0
+    #: GETs wait for this.
+    gate: asyncio.Event | None = None
+    gets: int = 0
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -51,6 +58,9 @@ class FakeG3:
         return app
 
     async def get(self, request: web.Request) -> web.Response:
+        self.gets += 1
+        if self.gate is not None:
+            await self.gate.wait()
         if request.query:
             return web.Response(status=400)
         if self.status != 200:
@@ -60,6 +70,9 @@ class FakeG3:
     async def post(self, request: web.Request) -> web.Response:
         params = {k.lower(): v.lower() for k, v in request.query.items()}
         self.posts.append(params)
+        if self.fail_posts:
+            self.fail_posts -= 1
+            return web.Response(status=500)
         if not params or len(params) != len(request.query):
             return web.Response(status=400)
         allowed = {"on", "fan_boost", "flame_effect", "target_temp_deci_c"}
@@ -218,3 +231,68 @@ def test_parse_tolerates_number_formats() -> None:
     )
     assert status.target_temperature == 22.5
     assert status.room_temperature == 19.0
+
+
+@pytest.mark.parametrize("state", list(FireState))
+def test_off_only_when_the_fire_says_so(state: FireState) -> None:
+    """Error and unknown states are neither on nor off."""
+    status = parse_status(FakeG3().state | {"state": state.value})
+    assert status.is_off is (
+        state in (FireState.OFF, FireState.COOL_DOWN, FireState.SHUTTING_DOWN)
+    )
+    assert not (status.is_on and status.is_off)
+    if state in (FireState.ERROR, FireState.UNKNOWN):
+        assert not status.is_on
+
+
+@pytest.mark.parametrize("change", ["on", "fan_boost", "flame_effect"])
+async def test_off_jumps_the_queue_and_cancels_lighting(
+    client: EsceaNcapiClient, fake: FakeG3, change: str
+) -> None:
+    fake.state["state"] = "heating"
+    fake.gate = asyncio.Event()
+    read = asyncio.create_task(client.async_get_status())
+    while not fake.gets:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    light = asyncio.create_task(client.async_set(**{change: True}))
+    warm = asyncio.create_task(client.async_set(target_temperature=25))
+    await asyncio.sleep(0)
+    off = asyncio.create_task(client.async_set(on=False))
+    await asyncio.sleep(0)
+    fake.gate.set()
+    await asyncio.gather(read, warm, off)
+    with pytest.raises(EsceaStateError):
+        await light
+    assert fake.posts == [{"on": "false"}, {"target_temp_deci_c": "250"}]
+    assert client.off_generation == 1
+
+
+async def test_off_is_retried_but_on_is_not(
+    client: EsceaNcapiClient, fake: FakeG3
+) -> None:
+    fake.fail_posts = 1
+    with pytest.raises(EsceaConnectionError):
+        await client.async_set(on=True)
+    assert fake.posts == [{"on": "true"}]
+    fake.posts.clear()
+    fake.fail_posts = 2
+    await client.async_set(on=False)
+    assert fake.posts == [{"on": "false"}] * 3
+    fake.fail_posts = 3
+    with pytest.raises(EsceaConnectionError):
+        await client.async_set(on=False)
+
+
+async def test_cancelled_off_doesnt_freeze_the_queue(client: EsceaNcapiClient) -> None:
+    """A command queued as an Off is cancelled goes ahead."""
+    await client._acquire(urgent=False)
+    off = asyncio.create_task(client._acquire(urgent=True))
+    await asyncio.sleep(0)
+    off.cancel()
+    client._lock.release()
+    await client._acquire(urgent=False)
+    assert off.cancelled()
+
+
+def test_null_serial_number_is_no_serial_number() -> None:
+    assert parse_status(FakeG3().state | {"serial_number": None}).serial == ""

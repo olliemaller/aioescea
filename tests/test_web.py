@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import time
 import hashlib
+from typing import Any
 
 import aiohttp
 from aiohttp.test_utils import TestServer
@@ -216,6 +217,33 @@ async def test_set_timer_reads_power_before_each_post(
     assert page.timers[2].enabled is True
     assert reads == [False, False]
     assert len(fake_web.saves) == 2
+
+
+async def test_set_timer_guard_runs_once_connected(
+    web: EsceaWebClient, fake_web: FakeWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Off while the save connects stops the form from being sent."""
+    await web.async_validate_login()
+    fake_web.fire_is_on = True
+    turned_off = False
+    connect = asyncio.open_connection
+
+    async def slow_connect(*args: Any) -> Any:
+        nonlocal turned_off
+        streams = await connect(*args)
+        turned_off = True
+        return streams
+
+    def guard() -> None:
+        if turned_off:
+            raise EsceaStateError("turned off")
+
+    monkeypatch.setattr(asyncio, "open_connection", slow_connect)
+    with pytest.raises(EsceaStateError, match="turned off"):
+        await web.async_set_timer(
+            Timer(1, time(6, 30), None, None), fire_is_on=True, guard=guard
+        )
+    assert fake_web.saves == []
 
 
 async def test_set_timer_reads_other_timer_fresh(
