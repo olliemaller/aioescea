@@ -15,12 +15,15 @@ in the Escea Smartheat app (fire firmware 1.5.9 or later). The fire needs a
 DHCP reservation, since it can't be found by broadcast.
 
 The fire answers HTTP 408 if it's asked too often, so requests are spaced
-out and one is sent at a time.
+out and one is sent at a time. Turning off goes ahead of anything queued and
+is retried; nothing that can light the fire is retried, or sent after an Off
+that was asked for later.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 import logging
@@ -29,7 +32,12 @@ from typing import Any
 
 import aiohttp
 
-from .exceptions import EsceaConnectionError, EsceaError, EsceaProtocolError
+from .exceptions import (
+    EsceaConnectionError,
+    EsceaError,
+    EsceaProtocolError,
+    EsceaStateError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +46,8 @@ NCAPI_MAX_TEMPERATURE = 38.0
 REQUEST_TIMEOUT = 10.0
 #: Minimum gap between requests, to stay clear of HTTP 408.
 MIN_REQUEST_GAP = 1.0
+#: How many times an unanswered Off is sent again.
+OFF_RETRIES = 2
 #: room_temp_deci_c when the fire hasn't heard from its remote since power up.
 NO_ROOM_TEMPERATURE = -1000
 
@@ -72,6 +82,10 @@ RUNNING_STATES = frozenset(
     }
 )
 
+#: States in which the fire says it's off or shutting down. ERROR and UNKNOWN
+#: are in neither set: they don't say whether it's burning.
+OFF_STATES = frozenset({FireState.OFF, FireState.COOL_DOWN, FireState.SHUTTING_DOWN})
+
 
 @dataclass(frozen=True, slots=True)
 class NcapiStatus:
@@ -93,6 +107,15 @@ class NcapiStatus:
     def is_on(self) -> bool:
         """Return True while the fire is running (starting through heating)."""
         return self.state in RUNNING_STATES
+
+    @property
+    def is_off(self) -> bool:
+        """Return True if the fire says it's off or shutting down.
+
+        Not the opposite of ``is_on``: in an error or unknown state the fire
+        may still be burning, so both are False.
+        """
+        return self.state in OFF_STATES
 
     @property
     def is_gas(self) -> bool:
@@ -155,6 +178,8 @@ class EsceaNcapiClient:
         self._host = host
         self._timeout = timeout
         self._lock = asyncio.Lock()
+        self._urgent = 0
+        self._off_generation = 0
         self._last_request = 0.0
         self._last_status: NcapiStatus | None = None
 
@@ -172,34 +197,85 @@ class EsceaNcapiClient:
         """Return the most recent state read, if any."""
         return self._last_status
 
-    async def _request(self, method: str, params: dict[str, str] | None = None) -> Any:
-        async with self._lock:
-            wait = MIN_REQUEST_GAP - (time.monotonic() - self._last_request)
-            if wait > 0:
-                await asyncio.sleep(wait)
+    @property
+    def off_generation(self) -> int:
+        """Return how many times turning off was asked for."""
+        return self._off_generation
+
+    async def _acquire(self, *, urgent: bool) -> None:
+        """Take the lock. An Off goes ahead of everyone else."""
+        if urgent:
+            self._urgent += 1
             try:
-                async with self._session.request(
-                    method,
-                    f"http://{self._host}/",
-                    params=params,
-                    timeout=aiohttp.ClientTimeout(total=self._timeout),
-                ) as response:
-                    self._last_request = time.monotonic()
-                    if response.status != 200:
-                        raise _error_for(response.status)
-                    if method == "GET":
-                        try:
-                            return await response.json(content_type=None)
-                        except ValueError as err:
-                            raise EsceaProtocolError(
-                                f"{self._host} didn't answer with JSON"
-                            ) from err
-                    return None
-            except (aiohttp.ClientError, TimeoutError) as err:
+                await self._lock.acquire()
+            finally:
+                self._urgent -= 1
+            return
+        while True:
+            await self._lock.acquire()
+            if not self._urgent:
+                return
+            # An Off is waiting: let it go first, then queue again.
+            self._lock.release()
+
+    async def _request(
+        self,
+        method: str,
+        params: dict[str, str] | None = None,
+        *,
+        urgent: bool = False,
+        guard: Callable[[], None] | None = None,
+    ) -> Any:
+        """Send one request at a time. ``guard`` runs right before sending."""
+        await self._acquire(urgent=urgent)
+        try:
+            retries = OFF_RETRIES if urgent else 0
+            while True:
+                try:
+                    return await self._send(method, params, guard)
+                except EsceaConnectionError as err:
+                    if not retries:
+                        raise
+                    retries -= 1
+                    _LOGGER.debug("Sending Off to %s again: %s", self._host, err)
+        finally:
+            self._lock.release()
+
+    async def _send(
+        self,
+        method: str,
+        params: dict[str, str] | None,
+        guard: Callable[[], None] | None,
+    ) -> Any:
+        """Send one request. Callers must hold ``self._lock``."""
+        wait = MIN_REQUEST_GAP - (time.monotonic() - self._last_request)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        if guard is not None:
+            guard()
+        try:
+            async with self._session.request(
+                method,
+                f"http://{self._host}/",
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=self._timeout),
+            ) as response:
                 self._last_request = time.monotonic()
-                raise EsceaConnectionError(
-                    f"NCAPI {method} to {self._host} failed: {err}"
-                ) from err
+                if response.status != 200:
+                    raise _error_for(response.status)
+                if method == "GET":
+                    try:
+                        return await response.json(content_type=None)
+                    except ValueError as err:
+                        raise EsceaProtocolError(
+                            f"{self._host} didn't answer with JSON"
+                        ) from err
+                return None
+        except (aiohttp.ClientError, TimeoutError) as err:
+            self._last_request = time.monotonic()
+            raise EsceaConnectionError(
+                f"NCAPI {method} to {self._host} failed: {err}"
+            ) from err
 
     async def async_get_status(self) -> NcapiStatus:
         """Read the fire's state."""
@@ -221,6 +297,11 @@ class EsceaNcapiClient:
 
         Fan boost and flame effect can't both be turned on; the fire turns
         the other off when one is turned on.
+
+        ``on=False`` is sent ahead of anything queued, and again if the fire
+        doesn't answer. A change that can light the fire (on, fan boost or
+        flame effect) is sent once, and raises EsceaStateError instead if an
+        Off was asked for while it waited.
         """
         params: dict[str, str] = {}
         if on is not None:
@@ -242,7 +323,20 @@ class EsceaNcapiClient:
         if not params:
             raise EsceaProtocolError("nothing to change")
         _LOGGER.debug("NCAPI POST to %s: %s", self._host, params)
-        await self._request("POST", params)
+        if on is False:
+            self._off_generation += 1
+            await self._request("POST", params, urgent=True)
+            return
+        generation = self._off_generation
+
+        def guard() -> None:
+            if self._off_generation != generation:
+                raise EsceaStateError(
+                    "the fire was turned off meanwhile, so it was not lit"
+                )
+
+        lights = on or fan_boost or flame_effect
+        await self._request("POST", params, guard=guard if lights else None)
 
 
 def _bool(value: bool) -> str:
