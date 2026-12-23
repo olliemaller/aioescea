@@ -37,8 +37,9 @@ Safety fixes.
 - `async_set_timer` and `async_set_timers` take a `guard`, called once
   connected and right before the form is sent, so an Off during a slow
   connection stops a form that carries power on.
-- Generation 3: an infinite temperature in the fire's reply raises
-  `EsceaProtocolError` like any other malformed reply, instead of `OverflowError`.
+- Generation 3: an impossible temperature in the fire's reply (infinite, not a
+  number) reads as None and the rest of the reply is kept, so the fire can still
+  be seen and turned off. `target_temperature` can now be None too.
 
 ## 0.3.0
 
