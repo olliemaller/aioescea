@@ -94,8 +94,9 @@ class NcapiStatus:
     state: FireState
     fan_boost: bool
     flame_effect: bool
-    target_temperature: float
-    #: None if the fire hasn't heard from its remote since it powered up.
+    #: None if the fire sends an impossible one.
+    target_temperature: float | None
+    #: Also None if the fire hasn't heard from its remote since it powered up.
     room_temperature: float | None
     remote_present: bool
     has_errors: bool
@@ -123,11 +124,18 @@ class NcapiStatus:
         return self.fire_type == "gas"
 
 
-def _int(value: Any) -> int:
-    """Read a whole number the fire may send as 225, "225" or 225.0."""
-    if isinstance(value, bool):
-        raise TypeError("expected a number, got a boolean")
-    return round(float(value))
+def _temperature(deci: Any) -> float | None:
+    """Read tenths of a degree, which the fire may send as 225, "225" or 225.0.
+
+    An impossible value is None, so the rest of the reply still counts: without
+    the fire's state it can't be checked or turned off.
+    """
+    if isinstance(deci, bool):
+        return None
+    try:
+        return round(float(deci)) / 10
+    except (OverflowError, TypeError, ValueError):
+        return None
 
 
 def parse_status(data: dict[str, Any]) -> NcapiStatus:
@@ -139,13 +147,15 @@ def parse_status(data: dict[str, Any]) -> NcapiStatus:
             if raw_state in FireState._value2member_map_
             else FireState.UNKNOWN
         )
-        room = _int(data["room_temp_deci_c"])
+        room = _temperature(data["room_temp_deci_c"])
+        if room is not None and room <= NO_ROOM_TEMPERATURE / 10:
+            room = None
         return NcapiStatus(
             state=state,
             fan_boost=bool(data.get("fan_boost", False)),
             flame_effect=bool(data.get("flame_effect", False)),
-            target_temperature=_int(data["target_temp_deci_c"]) / 10,
-            room_temperature=None if room <= NO_ROOM_TEMPERATURE else room / 10,
+            target_temperature=_temperature(data["target_temp_deci_c"]),
+            room_temperature=room,
             remote_present=bool(data.get("remote_present", False)),
             has_errors=bool(data.get("errors", False)),
             serial=str(data.get("serial_number") or ""),

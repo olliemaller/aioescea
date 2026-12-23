@@ -294,5 +294,31 @@ async def test_cancelled_off_doesnt_freeze_the_queue(client: EsceaNcapiClient) -
     assert off.cancelled()
 
 
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), None, "warm"])
+@pytest.mark.parametrize("state", ["heating", "off"])
+async def test_impossible_temperature_is_unknown(
+    client: EsceaNcapiClient, fake: FakeG3, state: str, value: object
+) -> None:
+    """The fire can still be seen, and turned off."""
+    fake.state |= {
+        "state": state,
+        "room_temp_deci_c": value,
+        "target_temp_deci_c": value,
+    }
+    status = await client.async_get_status()
+    assert status.is_on is (state == "heating")
+    assert status.is_off is (state == "off")
+    assert status.room_temperature is None
+    assert status.target_temperature is None
+
+
+@pytest.mark.parametrize("missing", ["state", "room_temp_deci_c", "target_temp_deci_c"])
+def test_reply_without_the_basics_is_not_a_fire(missing: str) -> None:
+    data = FakeG3().state
+    del data[missing]
+    with pytest.raises(EsceaProtocolError):
+        parse_status(data)
+
+
 def test_null_serial_number_is_no_serial_number() -> None:
     assert parse_status(FakeG3().state | {"serial_number": None}).serial == ""
