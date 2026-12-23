@@ -422,9 +422,35 @@ async def test_turn_off_after_stale_off_reading_is_busy(
     await fireplace.async_get_status()
     fake_fire.state.is_on = True
     monotonic = time.monotonic
-    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 20)
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 40)
     await fireplace.async_turn_off()
     assert fireplace.busy_remaining > 60
+
+
+async def test_turn_off_after_the_last_poll_read_off_isnt_busy(
+    fireplace: EsceaFireplace, fake_fire: FakeFire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off to a fire that a 30 s poll says is off doesn't block turning it on."""
+    await fireplace.async_get_status()
+    monotonic = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 30)
+    await fireplace.async_turn_off()
+    assert fireplace.busy_remaining == 0
+    await fireplace.async_turn_on()
+    assert fake_fire.state.is_on
+
+
+async def test_cancelled_off_doesnt_freeze_the_queue(
+    transport: EsceaTransport,
+) -> None:
+    """A command queued as an Off is cancelled goes ahead."""
+    lock = await transport._acquire(FIRE_HOST, urgent=False)
+    off = asyncio.create_task(transport._acquire(FIRE_HOST, urgent=True))
+    await asyncio.sleep(0)
+    off.cancel()
+    lock.release()
+    await transport._acquire(FIRE_HOST, urgent=False)
+    assert off.cancelled()
 
 
 async def test_busy_window_carried_over(fireplace: EsceaFireplace) -> None:

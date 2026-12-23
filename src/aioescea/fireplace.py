@@ -27,8 +27,8 @@ _LOGGER = logging.getLogger(__name__)
 POWER_CHANGE_BUSY_SECONDS = 66.0
 
 #: How old an "off" reading can be and still prove an Off had nothing to do.
-#: Any older and someone may have lit the fire since.
-STATUS_FRESH_SECONDS = 5.0
+#: Any older and someone may have lit the fire since. One 30 s poll plus slack.
+STATUS_FRESH_SECONDS = 35.0
 
 
 class FireMode(StrEnum):

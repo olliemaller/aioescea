@@ -281,3 +281,18 @@ async def test_off_is_retried_but_on_is_not(
     fake.fail_posts = 3
     with pytest.raises(EsceaConnectionError):
         await client.async_set(on=False)
+
+
+async def test_cancelled_off_doesnt_freeze_the_queue(client: EsceaNcapiClient) -> None:
+    """A command queued as an Off is cancelled goes ahead."""
+    await client._acquire(urgent=False)
+    off = asyncio.create_task(client._acquire(urgent=True))
+    await asyncio.sleep(0)
+    off.cancel()
+    client._lock.release()
+    await client._acquire(urgent=False)
+    assert off.cancelled()
+
+
+def test_null_serial_number_is_no_serial_number() -> None:
+    assert parse_status(FakeG3().state | {"serial_number": None}).serial == ""

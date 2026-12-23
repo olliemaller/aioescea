@@ -202,6 +202,8 @@ class EsceaTransport:
                 return lock
             # An urgent request is waiting: let it go first, then queue again.
             lock.release()
+            # If it was cancelled, it needs a turn to stop counting as waiting.
+            await asyncio.sleep(0)
 
     async def request(
         self,

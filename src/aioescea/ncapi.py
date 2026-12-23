@@ -148,7 +148,7 @@ def parse_status(data: dict[str, Any]) -> NcapiStatus:
             room_temperature=None if room <= NO_ROOM_TEMPERATURE else room / 10,
             remote_present=bool(data.get("remote_present", False)),
             has_errors=bool(data.get("errors", False)),
-            serial=str(data.get("serial_number", "")),
+            serial=str(data.get("serial_number") or ""),
             fire_type=str(data.get("fire_type", "gas")).lower(),
             protocol_version=str(data.get("protocol_version", "")),
         )
@@ -217,6 +217,8 @@ class EsceaNcapiClient:
                 return
             # An Off is waiting: let it go first, then queue again.
             self._lock.release()
+            # If it was cancelled, it needs a turn to stop counting as waiting.
+            await asyncio.sleep(0)
 
     async def _request(
         self,
