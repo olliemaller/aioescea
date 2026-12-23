@@ -425,3 +425,10 @@ async def test_turn_off_after_stale_off_reading_is_busy(
     monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 20)
     await fireplace.async_turn_off()
     assert fireplace.busy_remaining > 60
+
+
+async def test_busy_window_carried_over(fireplace: EsceaFireplace) -> None:
+    fireplace.busy_remaining = 30
+    assert 29 < fireplace.busy_remaining <= 30
+    with pytest.raises(EsceaBusyError):
+        await fireplace.async_turn_on()

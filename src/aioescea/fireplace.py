@@ -137,6 +137,11 @@ class EsceaFireplace:
         """Seconds left before the fire accepts commands after a power change."""
         return max(0.0, self._busy_until - time.monotonic())
 
+    @busy_remaining.setter
+    def busy_remaining(self, seconds: float) -> None:
+        """Carry the window over from before a restart."""
+        self._busy_until = time.monotonic() + seconds
+
     async def async_get_status(self) -> Status:
         """Read the fire's live status."""
         frame = await self._transport.request(self._host, Command.STATUS_PLEASE)

@@ -17,6 +17,8 @@ Safety fixes.
   sent up to three times if the fire doesn't answer. Turning on, fan boost
   and flame effect raise `EsceaStateError` if an Off was asked for while they
   waited. `EsceaNcapiClient.off_generation` counts the Offs.
+- `EsceaFireplace.busy_remaining` can be set, to carry the busy window over a
+  restart of your program.
 - `NcapiStatus.is_off` (and `Status.is_off`): True only when the fire says
   it's off, cooling down or shutting down. In the `error` and `unknown`
   states both `is_on` and `is_off` are False, since the fire may be burning.
