@@ -82,6 +82,11 @@ EXPECTED_RESPONSE: dict[Command, Response] = {
     Command.NEW_SET_TEMP: Response.NEW_SET_TEMP_ACK,
 }
 
+#: Commands that light the fire, or can. Never resent without checking first.
+LIGHTING_COMMANDS = frozenset(
+    {Command.POWER_ON, Command.FAN_BOOST_ON, Command.FLAME_EFFECT_ON}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Status:
@@ -93,6 +98,11 @@ class Status:
     flame_effect: bool
     target_temperature: int
     room_temperature: int
+
+    @property
+    def is_off(self) -> bool:
+        """Return True if the fire says it's off."""
+        return not self.is_on
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 
 import pytest
 
@@ -318,3 +319,109 @@ async def test_fresh_turn_on_after_off_works(
     await fireplace.async_turn_off()
     await fireplace.async_turn_on()
     assert fake_fire.state.is_on is True
+
+
+# A lost reply to a command that lights the fire: never resent blindly.
+
+
+async def test_lost_power_on_ack_is_checked_not_resent(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """The fire lit but its reply was lost: a status read settles it."""
+    fake_fire.drop_acks = [Command.POWER_ON]
+    await fireplace.async_turn_on()
+    assert fake_fire.received.count(Command.POWER_ON) == 1
+    assert fireplace.busy_remaining > 60
+
+
+async def _turned_off_at_the_remote(fake_fire: FakeFire, command: Command) -> None:
+    while command not in fake_fire.received:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    fake_fire.state.is_on = False
+
+
+async def test_power_on_not_resent_after_remote_off(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    fake_fire.drop_acks = [Command.POWER_ON]
+    results = await asyncio.gather(
+        fireplace.async_turn_on(),
+        _turned_off_at_the_remote(fake_fire, Command.POWER_ON),
+        return_exceptions=True,
+    )
+    assert isinstance(results[0], EsceaStateError)
+    assert fake_fire.received.count(Command.POWER_ON) == 1
+    assert fake_fire.state.is_on is False
+
+
+@pytest.mark.parametrize(
+    ("mode", "command"),
+    [
+        (FireMode.BOOST, Command.FAN_BOOST_ON),
+        (FireMode.FLAME_EFFECT, Command.FLAME_EFFECT_ON),
+    ],
+)
+async def test_mode_not_resent_after_remote_off(
+    fireplace: EsceaFireplace, fake_fire: FakeFire, mode: FireMode, command: Command
+) -> None:
+    fake_fire.state.is_on = True
+    fake_fire.drop_acks = [command]
+    results = await asyncio.gather(
+        fireplace.async_set_mode(mode),
+        _turned_off_at_the_remote(fake_fire, command),
+        return_exceptions=True,
+    )
+    assert isinstance(results[0], EsceaStateError)
+    assert fake_fire.received.count(command) == 1
+    assert fake_fire.state.is_on is False
+
+
+async def test_mode_resent_only_if_still_needed(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """A lost command goes again if the fire is still on without it."""
+    fake_fire.state.is_on = True
+    fake_fire.drop_commands = [Command.FAN_BOOST_ON]
+    await fireplace.async_set_mode(FireMode.BOOST)
+    assert fake_fire.received == [
+        Command.STATUS_PLEASE,
+        Command.FAN_BOOST_ON,
+        Command.STATUS_PLEASE,
+        Command.FAN_BOOST_ON,
+    ]
+    fake_fire.received.clear()
+    fake_fire.drop_acks = [Command.FLAME_EFFECT_ON]
+    await fireplace.async_set_mode(FireMode.FLAME_EFFECT)
+    assert fake_fire.received.count(Command.FLAME_EFFECT_ON) == 1
+
+
+async def test_mode_gives_up_after_the_usual_tries(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    fake_fire.state.is_on = True
+    fake_fire.drop_commands = [Command.FAN_BOOST_ON] * 5
+    with pytest.raises(EsceaConnectionError):
+        await fireplace.async_set_mode(FireMode.BOOST)
+    assert fake_fire.received.count(Command.FAN_BOOST_ON) == 3
+
+
+async def test_off_is_still_retried(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    fake_fire.state.is_on = True
+    fake_fire.drop_commands = [Command.POWER_OFF, Command.POWER_OFF]
+    await fireplace.async_turn_off()
+    assert fake_fire.received.count(Command.POWER_OFF) == 3
+    assert fake_fire.state.is_on is False
+
+
+async def test_turn_off_after_stale_off_reading_is_busy(
+    fireplace: EsceaFireplace, fake_fire: FakeFire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fire read off a while ago, but was lit at the remote since."""
+    await fireplace.async_get_status()
+    fake_fire.state.is_on = True
+    monotonic = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 20)
+    await fireplace.async_turn_off()
+    assert fireplace.busy_remaining > 60

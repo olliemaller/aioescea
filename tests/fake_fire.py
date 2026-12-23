@@ -2,7 +2,8 @@
 
 It listens on a UDP port, keeps the state a real fire would, and answers
 the way the spec describes. ``drop`` makes it ignore the next N requests;
-``drop_commands`` ignores the next request of each listed command once.
+``drop_commands`` ignores the next request of each listed command once;
+``drop_acks`` carries it out but loses the reply.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ class FakeFire(asyncio.DatagramProtocol):
     received: list[Command] = field(default_factory=list)
     drop: int = 0
     drop_commands: list[Command] = field(default_factory=list)
+    drop_acks: list[Command] = field(default_factory=list)
     transport: asyncio.DatagramTransport | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
@@ -47,6 +49,9 @@ class FakeFire(asyncio.DatagramProtocol):
             self.drop_commands.remove(command)
             return
         reply = self._handle(command, data)
+        if command in self.drop_acks:
+            self.drop_acks.remove(command)
+            return
         assert self.transport is not None
         # Real fires reply to port 3300 whatever the source port; here the
         # test's transport port stands in for 3300.

@@ -9,7 +9,7 @@ import logging
 import math
 import time
 
-from .exceptions import EsceaBusyError, EsceaStateError
+from .exceptions import EsceaBusyError, EsceaConnectionError, EsceaStateError
 from .protocol import (
     MAX_TEMPERATURE,
     MIN_TEMPERATURE,
@@ -18,13 +18,17 @@ from .protocol import (
     decode_status,
     encode_set_temperature,
 )
-from .transport import EsceaTransport
+from .transport import DEFAULT_RETRIES, EsceaTransport
 
 _LOGGER = logging.getLogger(__name__)
 
 #: After POWER_ON or POWER_OFF the fire ignores commands while it lights or
 #: purges. Measured from the Escea remote by the pescea author.
 POWER_CHANGE_BUSY_SECONDS = 66.0
+
+#: How old an "off" reading can be and still prove an Off had nothing to do.
+#: Any older and someone may have lit the fire since.
+STATUS_FRESH_SECONDS = 5.0
 
 
 class FireMode(StrEnum):
@@ -80,7 +84,9 @@ class EsceaFireplace:
     queued commands. A command that can light the fire (POWER_ON, and fan
     boost or flame effect on) is checked right before each send, retries
     included, and is dropped with EsceaStateError if an Off was asked for
-    since the method that sends it was called.
+    since the method that sends it was called. If its reply is lost, the
+    status is read first, and it's sent again only if the fire is still on
+    without it.
     """
 
     def __init__(
@@ -95,6 +101,7 @@ class EsceaFireplace:
         self.serial = serial
         self._busy_until = 0.0
         self._last_status: Status | None = None
+        self._last_status_at = 0.0
         self._off_generation = 0
 
     @property
@@ -134,6 +141,7 @@ class EsceaFireplace:
         """Read the fire's live status."""
         frame = await self._transport.request(self._host, Command.STATUS_PLEASE)
         self._last_status = decode_status(frame)
+        self._last_status_at = time.monotonic()
         return self._last_status
 
     async def async_get_state(self) -> FireplaceState:
@@ -170,18 +178,47 @@ class EsceaFireplace:
             self._host, command, frame, urgent=urgent, guard=guard
         )
 
+    async def _send_lighting(
+        self,
+        command: Command,
+        guard: Callable[[], None],
+        done: Callable[[Status], bool],
+    ) -> None:
+        """Send a command that can light the fire, checking before any resend.
+
+        With no reply, the fire may have acted on it and been turned off since
+        (say with the remote), which looks the same as the command being lost.
+        So a fire that reads off is never sent it again.
+        """
+        for attempt in range(DEFAULT_RETRIES + 1):
+            try:
+                await self._send(command, guard=guard)
+                return
+            except EsceaConnectionError:
+                guard()
+                status = await self.async_get_status()
+                if done(status):
+                    return
+                if status.is_off:
+                    raise EsceaStateError(
+                        "the fire didn't confirm the command and reads off, so it"
+                        " was not sent again; check the fire, then try again"
+                    ) from None
+                if attempt == DEFAULT_RETRIES:
+                    raise
+
     async def async_turn_on(self) -> None:
         """Light the fire. Does nothing if it is already on.
 
         Raises EsceaStateError if the fire is turned off before POWER_ON is
-        sent.
+        sent, or if it doesn't confirm POWER_ON and reads off.
         """
         guard = self._unless_turned_off(self._off_generation)
         self._check_ready()
         status = await self.async_get_status()
         if status.is_on:
             return
-        await self._send(Command.POWER_ON, guard=guard)
+        await self._send_lighting(Command.POWER_ON, guard, lambda s: s.is_on)
         self._busy_until = time.monotonic() + POWER_CHANGE_BUSY_SECONDS
 
     async def async_turn_off(self) -> None:
@@ -196,7 +233,11 @@ class EsceaFireplace:
         command already under way that could light it.
         """
         self._off_generation += 1
-        was_off = self._last_status is not None and not self._last_status.is_on
+        was_off = (
+            self._last_status is not None
+            and self._last_status.is_off
+            and time.monotonic() - self._last_status_at < STATUS_FRESH_SECONDS
+        )
         await self._send(Command.POWER_OFF, urgent=True)
         # An already-off fire has nothing to shut down, so it isn't busy. Without
         # this, a routine "make sure it's off" would block turning it on for 66 s.
@@ -222,7 +263,7 @@ class EsceaFireplace:
         off also lights it. That is refused unless ``allow_ignite`` is True.
         Only the switches that need to change are sent. Raises
         EsceaStateError if the fire is turned off before boost or flame
-        effect is switched on.
+        effect is switched on, or if it doesn't confirm that and reads off.
         """
         guard = self._unless_turned_off(self._off_generation)
         self._check_ready()
@@ -239,8 +280,12 @@ class EsceaFireplace:
         if status.flame_effect and not want_flame:
             await self._send(Command.FLAME_EFFECT_OFF)
         if want_boost and not status.fan_boost:
-            await self._send(Command.FAN_BOOST_ON, guard=guard)
+            await self._send_lighting(
+                Command.FAN_BOOST_ON, guard, lambda s: s.is_on and s.fan_boost
+            )
         if want_flame and not status.flame_effect:
-            await self._send(Command.FLAME_EFFECT_ON, guard=guard)
+            await self._send_lighting(
+                Command.FLAME_EFFECT_ON, guard, lambda s: s.is_on and s.flame_effect
+            )
         if not status.is_on and (want_boost or want_flame):
             self._busy_until = time.monotonic() + POWER_CHANGE_BUSY_SECONDS
