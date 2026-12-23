@@ -26,8 +26,9 @@ _LOGGER = logging.getLogger(__name__)
 #: purges. Measured from the Escea remote by the pescea author.
 POWER_CHANGE_BUSY_SECONDS = 66.0
 
-#: How old an "off" reading can be and still prove an Off had nothing to do.
-#: Any older and someone may have lit the fire since. One 30 s poll plus slack.
+#: How old an "off" reading can be for an Off not to start the busy window, so
+#: the fire can be turned on again. One 30 s poll plus slack. It doesn't prove
+#: the fire is off: someone may have lit it since the reading.
 STATUS_FRESH_SECONDS = 35.0
 
 
@@ -120,7 +121,7 @@ class EsceaFireplace:
 
     @property
     def last_status(self) -> Status | None:
-        """Return the most recent status read, if any."""
+        """Return the last status read, or None if a lighting command went since."""
         return self._last_status
 
     @property
@@ -195,9 +196,15 @@ class EsceaFireplace:
         (say with the remote), which looks the same as the command being lost.
         So a fire that reads off is never sent it again.
         """
+
+        def about_to_send() -> None:
+            guard()
+            # Older readings say nothing about the fire once this has gone.
+            self._last_status = None
+
         for attempt in range(DEFAULT_RETRIES + 1):
             try:
-                await self._send(command, guard=guard)
+                await self._send(command, guard=about_to_send)
                 return
             except EsceaConnectionError:
                 guard()
@@ -230,9 +237,11 @@ class EsceaFireplace:
         """Turn the fire off.
 
         Never refused, even while the fire is busy lighting: turning a gas
-        fire off must always be possible. If the fire is mid-ignition it may
-        only act on this once it is ready, so callers should read the status
-        again afterwards.
+        fire off must always be possible. If the fire is mid-ignition it
+        answers but may ignore this, so read the status again
+        POWER_CHANGE_BUSY_SECONDS later, and send Off again if it's on. Do that
+        even if ``busy_remaining`` is 0 or the fire reads off sooner: it may
+        have been lit since the last reading.
 
         Sent ahead of anything else queued for this fire, and cancels any
         command already under way that could light it.

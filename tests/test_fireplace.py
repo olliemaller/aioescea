@@ -440,6 +440,34 @@ async def test_turn_off_after_the_last_poll_read_off_isnt_busy(
     assert fake_fire.state.is_on
 
 
+@pytest.mark.parametrize("light", ["turn_on", "boost"])
+async def test_off_after_lighting_ignores_the_older_off_reading(
+    fireplace: EsceaFireplace,
+    fake_fire: FakeFire,
+    monkeypatch: pytest.MonkeyPatch,
+    light: str,
+) -> None:
+    """The fire read off just before it was lit, not since."""
+    if light == "turn_on":
+        await fireplace.async_turn_on()
+    else:
+        await fireplace.async_set_mode(FireMode.BOOST, allow_ignite=True)
+    monotonic = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 20)
+    await fireplace.async_turn_off()
+    assert fireplace.busy_remaining > 60
+
+
+async def test_status_read_queued_before_lighting_is_forgotten(
+    fireplace: EsceaFireplace, fake_fire: FakeFire
+) -> None:
+    """A poll answered "off" just ahead of POWER_ON doesn't count either."""
+    await asyncio.gather(fireplace.async_turn_on(), fireplace.async_get_status())
+    status = Command.STATUS_PLEASE
+    assert fake_fire.received == [status, status, Command.POWER_ON]
+    assert fireplace.last_status is None
+
+
 async def test_cancelled_off_doesnt_freeze_the_queue(
     transport: EsceaTransport,
 ) -> None:

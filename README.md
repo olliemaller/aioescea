@@ -164,7 +164,11 @@ Add `-v` (or `--verbose`) before the command for debug logging, for example
 - **Changing the mode while the fire is off would light it**, because that's
   how the fire works. `async_set_mode` refuses unless you pass
   `allow_ignite=True`.
-- **Turning off is never refused**, even during the 66 s lighting window.
+- **Turning off is never refused**, even during the 66 s lighting window. But a
+  fire that's lighting answers Off and may ignore it, and can read off for a
+  moment. To be sure, read the status again `POWER_CHANGE_BUSY_SECONDS` after
+  the Off, whatever `busy_remaining` or an earlier reading says, and send Off
+  again if it's on.
 - **Off always wins.** It jumps the queue: it's sent as soon as the request
   in flight has its reply or times out, not behind other commands and their
   retries. Every Off also bumps `fire.off_generation`. A command that could

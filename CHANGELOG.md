@@ -13,6 +13,12 @@ Safety fixes.
   commands once, whatever `retries` says. Off is retried as before.
 - Turning off a fire that was last read as off more than 35 seconds ago now
   starts the 66 s busy window, because someone may have lit it since.
+- Sending a command that can light the fire forgets the last status read
+  (`EsceaFireplace.last_status` is None until the next read), so an Off soon
+  after On starts the full busy window instead of trusting the older "off".
+- Docs: check an Off by reading the status 66 s later, even if
+  `busy_remaining` is 0. An "off" reading from just before the Off doesn't
+  prove the fire is off.
 - Generation 3: `async_set(on=False)` goes ahead of queued requests and is
   sent up to three times if the fire doesn't answer. Turning on, fan boost
   and flame effect raise `EsceaStateError` if an Off was asked for while they
