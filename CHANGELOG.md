@@ -11,12 +11,18 @@ Safety fixes.
   `EsceaStateError` is raised; boost or flame effect is sent again only to a
   fire that's still on without it. `EsceaTransport.request` sends these
   commands once, whatever `retries` says. Off is retried as before.
-- Turning off a fire that was last read as off more than 5 seconds ago now
+- Turning off a fire that was last read as off more than 35 seconds ago now
   starts the 66 s busy window, because someone may have lit it since.
 - Generation 3: `async_set(on=False)` goes ahead of queued requests and is
   sent up to three times if the fire doesn't answer. Turning on, fan boost
   and flame effect raise `EsceaStateError` if an Off was asked for while they
-  waited. `EsceaNcapiClient.off_generation` counts the Offs.
+  waited, and are sent only once: if the fire doesn't answer, the error is
+  raised and no state is read. `EsceaNcapiClient.off_generation` counts the
+  Offs.
+- Cancelling an Off while it waited for another request could freeze the event
+  loop.
+- `NcapiStatus.serial` is empty, not "None", if the fire sends a null serial
+  number.
 - `EsceaFireplace.busy_remaining` can be set, to carry the busy window over a
   restart of your program.
 - `NcapiStatus.is_off` (and `Status.is_off`): True only when the fire says
