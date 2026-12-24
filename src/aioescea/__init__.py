@@ -33,7 +33,7 @@ from .protocol import MAX_TEMPERATURE, MIN_TEMPERATURE, Status
 from .transport import UDP_PORT, EsceaTransport
 from .web import Diagnostics, EsceaWebClient, HomePage, Timer
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "MAC_PREFIX",
